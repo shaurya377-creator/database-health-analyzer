@@ -10,6 +10,7 @@ import {
   adminQuery,
   ensurePostgresRunning,
   formatErrorMessage,
+  getAdminDatabase,
   getCurrentDatabase,
   switchDatabase,
   forceDropDatabase,
@@ -291,13 +292,14 @@ async function runDatabaseWarmup(dbName) {
  * Drop any previously loaded session database to ensure zero retained database history
  */
 async function cleanupPreviousSession() {
+  const adminDb = getAdminDatabase();
   const activeDb = getCurrentDatabase();
   const prevSession = getCurrentSessionDatabase();
   if ((activeDb && activeDb.endsWith("_session")) || (prevSession && activeDb === prevSession)) {
     // Gracefully drain the old pool before dropping its target database
-    await switchDatabase("postgres").catch(() => {});
+    await switchDatabase(adminDb).catch(() => {});
   }
-  if (prevSession && prevSession !== "postgres") {
+  if (prevSession && prevSession !== "postgres" && prevSession !== adminDb) {
     console.log(`[DB Lifecycle] Dropping previous ephemeral session database: "${prevSession}"...`);
     await forceDropDatabase(prevSession);
     setCurrentSessionDatabase(null);
@@ -307,8 +309,8 @@ async function cleanupPreviousSession() {
       SELECT datname FROM pg_database
       WHERE datistemplate = false
         AND datname LIKE '%_session'
-        AND datname NOT IN ('postgres', 'template0', 'template1');
-    `);
+        AND datname NOT IN ('postgres', 'template0', 'template1', $1);
+    `, [adminDb]);
     for (const r of orphans.rows) {
       console.log(`[DB Lifecycle] Purging orphaned session database: "${r.datname}"...`);
       await forceDropDatabase(r.datname);
@@ -403,8 +405,8 @@ async function restoreFileIntoSessionDb(filePath, origExt, targetDbName) {
   const ext = (origExt || path.extname(filePath)).toLowerCase();
   const psqlBin    = getPgBin("psql");
   const restoreBin = getPgBin("pg_restore");
-  const { host: pgHost, port: pgPort, user: pgUser, password: pgPass } = getPgConnectionConfig();
-  const env = { ...process.env, PGPASSWORD: pgPass };
+  const { host: pgHost, port: pgPort, user: pgUser, password: pgPass, sslmode } = getPgConnectionConfig();
+  const env = { ...process.env, PGPASSWORD: pgPass, ...(sslmode ? { PGSSLMODE: sslmode } : {}) };
 
   const extCheck = await checkRequiredExtensionsForFile(filePath, ext);
   const missingExts = new Set(extCheck.missing);
@@ -772,8 +774,8 @@ export async function seedSampleDataset(req, res) {
     await ensurePostgresRunning();
     const rootDir = getRootDir();
     const psqlBin = getPgBin("psql");
-    const { host: pgHost, port: pgPort, user: pgUser, password: pgPass } = getPgConnectionConfig();
-    const env     = { ...process.env, PGPASSWORD: pgPass };
+    const { host: pgHost, port: pgPort, user: pgUser, password: pgPass, sslmode } = getPgConnectionConfig();
+    const env     = { ...process.env, PGPASSWORD: pgPass, ...(sslmode ? { PGSSLMODE: sslmode } : {}) };
 
     let targetDb = "";
     let sqlFiles = [];

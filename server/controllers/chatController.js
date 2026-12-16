@@ -196,10 +196,10 @@ export async function getChatStatus(req, res) {
 export async function handleChatMessage(req, res) {
   try {
     const { apiKey, baseUrl, model, providerHost } = readAiConfig();
-      if (!apiKey) {
+    if (!apiKey) {
       return res.status(503).json({
         code: "API_KEY_MISSING",
-        error: "AI Advisor API key is not configured yet. Add AI_API_KEY=... inside server/.env and try again.",
+        error: "AI Advisor API key is not configured on the backend server yet.",
         providerHost,
         model,
       });
@@ -252,15 +252,18 @@ export async function handleChatMessage(req, res) {
 
     if (!upstreamRes.ok) {
       const errObj = Array.isArray(upstreamJson) ? upstreamJson[0]?.error : upstreamJson?.error;
-      const upstreamErr =
+      const rawUpstreamErr =
         errObj?.message ||
         upstreamJson?.message ||
         `Provider returned HTTP ${upstreamRes.status}`;
+      const upstreamErr = apiKey
+        ? String(rawUpstreamErr).split(apiKey).join("[REDACTED]")
+        : String(rawUpstreamErr);
 
       if (upstreamRes.status === 401 || upstreamRes.status === 403) {
         return res.status(502).json({
           code: "INVALID_API_KEY",
-          error: `Authentication failed with ${providerHost}: ${upstreamErr}. Check AI_API_KEY in server/.env.`,
+          error: `Authentication failed with ${providerHost}: ${upstreamErr}. Check server AI_API_KEY configuration.`,
         });
       }
       if (upstreamRes.status === 429) {

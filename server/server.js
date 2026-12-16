@@ -39,7 +39,20 @@ const PORT = process.env.PORT || 5000;
 // Configure multer for temp file uploads (up to 500MB)
 const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 500 * 1024 * 1024 } });
 
-app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
+const allowedOrigins = (process.env.CORS_ORIGIN || "*")
+  .split(",")
+  .map((s) => s.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+app.use(cors({
+  origin: allowedOrigins.length === 0 || allowedOrigins.includes("*")
+    ? "*"
+    : (origin, callback) => {
+        if (!origin) return callback(null, true);
+        const normalized = origin.replace(/\/+$/, "");
+        return callback(null, allowedOrigins.includes(normalized));
+      },
+}));
 app.use(express.json({ limit: "2mb" }));
 
 // ── Logging middleware ────────────────────────────────────────────────────────

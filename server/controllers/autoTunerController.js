@@ -578,7 +578,7 @@ export async function exportOptimizedDatabase(req, res) {
     req.setTimeout(0);
     res.setTimeout(0);
 
-    const { host, port, user, password } = getPgConnectionConfig();
+    const { host, port, user, password, sslmode } = getPgConnectionConfig();
     const args = [
       "-h", host,
       "-p", port,
@@ -591,7 +591,7 @@ export async function exportOptimizedDatabase(req, res) {
     ];
 
     const child = spawn(pgDumpBin, args, {
-      env: { ...process.env, PGPASSWORD: password },
+      env: { ...process.env, PGPASSWORD: password, ...(sslmode ? { PGSSLMODE: sslmode } : {}) },
       stdio: ["ignore", "pipe", "pipe"],
     });
 

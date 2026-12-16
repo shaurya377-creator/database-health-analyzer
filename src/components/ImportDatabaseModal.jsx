@@ -11,6 +11,7 @@ import {
   FileArchive,
   Trash2
 } from "lucide-react";
+import { API } from "../hooks/useApi";
 
 export default function ImportDatabaseModal({
   isOpen = true,
@@ -111,7 +112,7 @@ export default function ImportDatabaseModal({
         formData.append("databaseName", targetDbName.trim());
       }
 
-      const res = await fetch("/api/databases/upload-and-restore", {
+      const res = await fetch(`${API}/databases/upload-and-restore`, {
         method: "POST",
         body: formData,
       });

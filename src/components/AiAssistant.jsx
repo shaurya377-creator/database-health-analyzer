@@ -13,7 +13,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 
-const API = import.meta.env.VITE_API_URL || "/api";
+import { API } from "../hooks/useApi";
 
 const TAB_LABELS = {
   overview:   "Overview",

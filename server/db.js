@@ -42,6 +42,10 @@ const PG_HOST = rawHost === "localhost" ? "127.0.0.1" : rawHost;
 const PG_PORT = parseInt(process.env.PGPORT || parsedUrl?.port || "5432", 10);
 const PG_USER = process.env.PGUSER || (parsedUrl?.username ? decodeURIComponent(parsedUrl.username) : "postgres");
 const PG_PASSWORD = process.env.PGPASSWORD || (parsedUrl?.password ? decodeURIComponent(parsedUrl.password) : "postgres123");
+const urlDb = parsedUrl?.pathname && parsedUrl.pathname !== "/"
+  ? decodeURIComponent(parsedUrl.pathname.slice(1))
+  : "";
+const PG_ADMIN_DB = process.env.PGADMINDATABASE || urlDb || "postgres";
 const urlSsl = parsedUrl?.searchParams?.get("sslmode");
 const USE_SSL =
   process.env.PGSSL === "true" ||
@@ -52,7 +56,7 @@ const SSL_OPT = USE_SSL ? { rejectUnauthorized: false } : undefined;
 // Ephemeral active session tracking
 let currentDbName = process.env.PGDATABASE || null;
 let currentSessionDb = null;
-let pool = currentDbName ? createPool(currentDbName) : createPool("postgres");
+let pool = currentDbName ? createPool(currentDbName) : createPool(PG_ADMIN_DB);
 const switchListeners = new Set();
 
 // Tracks seq_scan increments caused exclusively by ephemeral transaction-rollback
@@ -191,17 +195,17 @@ export async function runWithSeqScanIsolation(schemaName, tableName, fn) {
   return runPromise;
 }
 
-// Dedicated Admin Pool (always pinned to "postgres" system database)
+// Dedicated Admin Pool (always pinned to PG_ADMIN_DB, e.g. "postgres" or Neon "neondb")
 const adminPool = new Pool({
   host:     PG_HOST,
   port:     PG_PORT,
-  database: "postgres",
+  database: PG_ADMIN_DB,
   user:     PG_USER,
   password: PG_PASSWORD,
   ssl:      SSL_OPT,
   max:      3,
   idleTimeoutMillis: 10000,
-  connectionTimeoutMillis: 5000,
+  connectionTimeoutMillis: 10000,
 });
 
 adminPool.on("error", (err) => {
@@ -218,7 +222,7 @@ function createPool(database) {
     ssl:                     SSL_OPT,
     max:                     10,
     idleTimeoutMillis:       30000,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10000,
     statement_timeout:       8000,
   });
 
@@ -314,6 +318,10 @@ export async function ensurePostgresRunning() {
 ensurePostgresRunning()
   .catch(err => console.error("[DB] Initial PostgreSQL connection check failed:", formatErrorMessage(err)));
 
+export function getAdminDatabase() {
+  return PG_ADMIN_DB;
+}
+
 export function getCurrentDatabase() {
   return currentDbName;
 }
@@ -349,7 +357,7 @@ export async function adminQuery(text, params) {
 export async function forceDropDatabase(dbName) {
   if (!dbName || typeof dbName !== "string") return false;
   const clean = dbName.trim().toLowerCase();
-  if (["postgres", "template0", "template1"].includes(clean)) {
+  if (["postgres", "template0", "template1", PG_ADMIN_DB.toLowerCase()].includes(clean)) {
     return false;
   }
   try {
@@ -358,7 +366,11 @@ export async function forceDropDatabase(dbName) {
       `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid();`,
       [clean]
     );
-    await adminPool.query(`DROP DATABASE IF EXISTS "${clean}" WITH (FORCE);`);
+    try {
+      await adminPool.query(`DROP DATABASE IF EXISTS "${clean}" WITH (FORCE);`);
+    } catch (_) {
+      await adminPool.query(`DROP DATABASE IF EXISTS "${clean}";`);
+    }
     console.log(`[DB] Forcibly dropped ephemeral database: "${clean}"`);
     return true;
   } catch (err) {
@@ -499,6 +511,8 @@ export function getPgConnectionConfig() {
     port: String(PG_PORT),
     user: PG_USER,
     password: PG_PASSWORD,
+    sslmode: USE_SSL ? "require" : undefined,
+    adminDatabase: PG_ADMIN_DB,
   };
 }
 

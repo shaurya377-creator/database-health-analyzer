@@ -17,7 +17,7 @@ import {
   Code2,
 } from "lucide-react";
 
-const API = import.meta.env.VITE_API_URL || "/api";
+import { API } from "../hooks/useApi";
 
 function CopyDdlButton({ text }) {
   const [copied, setCopied] = useState(false);

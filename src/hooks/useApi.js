@@ -1,6 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 
-const API = import.meta.env.VITE_API_URL || "/api";
+const rawApi = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+export const API = rawApi
+  ? (rawApi.endsWith("/api") ? rawApi : `${rawApi}/api`)
+  : "/api";
+
+const IS_REMOTE_API = /^https?:\/\//i.test(API);
 
 // ── Generic API Fetch Hook ───────────────────────────────────────────────────
 export function useApiData(endpoint, fallback = null, deps = [], enabled = true) {
@@ -17,7 +22,7 @@ export function useApiData(endpoint, fallback = null, deps = [], enabled = true)
     setLoading(true);
     setError(null);
     try {
-      const timeoutSig = AbortSignal.timeout(15000);
+      const timeoutSig = AbortSignal.timeout(IS_REMOTE_API ? 45000 : 15000);
       const sig = signal && typeof AbortSignal.any === "function"
         ? AbortSignal.any([signal, timeoutSig])
         : (signal || timeoutSig);
@@ -58,7 +63,7 @@ export function useDatabases() {
   const fetchDatabases = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API}/databases`, { signal: AbortSignal.timeout(6000) });
+      const res = await fetch(`${API}/databases`, { signal: AbortSignal.timeout(IS_REMOTE_API ? 45000 : 6000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       setDatabases(json.databases || []);
@@ -115,7 +120,7 @@ export function useBackendHealth() {
   const [online, setOnline] = useState(null);
 
   useEffect(() => {
-    fetch(`${API}/healthz`, { signal: AbortSignal.timeout(3000) })
+    fetch(`${API}/healthz`, { signal: AbortSignal.timeout(IS_REMOTE_API ? 45000 : 3000) })
       .then(r => setOnline(r.ok))
       .catch(() => setOnline(false));
   }, []);

@@ -6,7 +6,7 @@ import {
   Sliders, ShieldCheck, ShieldAlert, Filter, Zap
 } from "lucide-react";
 
-const API = import.meta.env.VITE_API_URL || "/api";
+import { API } from "../hooks/useApi";
 
 function CopyButton({ text, label = "Copy DDL" }) {
   const [copied, setCopied] = useState(false);

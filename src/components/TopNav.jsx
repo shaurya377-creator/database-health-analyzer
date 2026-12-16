@@ -13,6 +13,7 @@ import {
   Cpu,
   Bot
 } from "lucide-react";
+import { API } from "../hooks/useApi";
 
 export default function TopNav({
   currentDb = "",
@@ -41,7 +42,7 @@ export default function TopNav({
       // Fetch latest simulation / autotuner recommendations for the report
       let recommendations = [];
       try {
-        const res = await fetch("/api/autotuner/candidates");
+        const res = await fetch(`${API}/autotuner/candidates`);
         if (res.ok) {
           const json = await res.json();
           recommendations = json.recommendations || [];
