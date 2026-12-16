@@ -6,7 +6,7 @@ import {
   Sliders, ShieldCheck, ShieldAlert, Filter, Zap
 } from "lucide-react";
 
-import { API } from "../hooks/useApi";
+import { API, apiFetch } from "../hooks/useApi";
 
 function CopyButton({ text, label = "Copy DDL" }) {
   const [copied, setCopied] = useState(false);
@@ -286,7 +286,7 @@ export default function NWBSimulator({ activeDatabase = "ecommerce", singleState
     setError(null);
     try {
       const url = force ? `${API}/autotuner?force=true` : `${API}/autotuner`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(90000) });
+      const res = await apiFetch(url, { signal: AbortSignal.timeout(90000) });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setData(json);
@@ -302,7 +302,7 @@ export default function NWBSimulator({ activeDatabase = "ecommerce", singleState
     if (!stmt) return;
     setSingleLoading(true);
     try {
-      const res = await fetch(`${API}/simulate`, {
+      const res = await apiFetch(`${API}/simulate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ query: stmt.query, table: stmt.table }),

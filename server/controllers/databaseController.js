@@ -12,6 +12,9 @@ import {
   formatErrorMessage,
   getAdminDatabase,
   getCurrentDatabase,
+  getCurrentSessionId,
+  getSessionDbPrefix,
+  formatSessionDbName,
   switchDatabase,
   forceDropDatabase,
   getCurrentSessionDatabase,
@@ -293,26 +296,37 @@ async function runDatabaseWarmup(dbName) {
  */
 async function cleanupPreviousSession() {
   const adminDb = getAdminDatabase();
+  const sid = getCurrentSessionId();
+  const prefix = getSessionDbPrefix(sid);
   const activeDb = getCurrentDatabase();
   const prevSession = getCurrentSessionDatabase();
   if ((activeDb && activeDb.endsWith("_session")) || (prevSession && activeDb === prevSession)) {
-    // Gracefully drain the old pool before dropping its target database
+    // Gracefully drain the old pool for THIS browser session before dropping its target database
     await switchDatabase(adminDb).catch(() => {});
   }
   if (prevSession && prevSession !== "postgres" && prevSession !== adminDb) {
-    console.log(`[DB Lifecycle] Dropping previous ephemeral session database: "${prevSession}"...`);
+    console.log(`[DB Lifecycle:${sid}] Dropping previous ephemeral session database: "${prevSession}"...`);
     await forceDropDatabase(prevSession);
     setCurrentSessionDatabase(null);
   }
   try {
-    const orphans = await adminQuery(`
-      SELECT datname FROM pg_database
-      WHERE datistemplate = false
-        AND datname LIKE '%_session'
-        AND datname NOT IN ('postgres', 'template0', 'template1', $1);
-    `, [adminDb]);
+    // Strictly scope orphan purge to THIS session's prefix (never touch other browsers' active session DBs)
+    const orphans = prefix
+      ? await adminQuery(`
+          SELECT datname FROM pg_database
+          WHERE datistemplate = false
+            AND datname LIKE $1
+            AND datname NOT IN ('postgres', 'template0', 'template1', $2);
+        `, [`${prefix.replace(/_/g, "\\_")}%\\_session`, adminDb])
+      : await adminQuery(`
+          SELECT datname FROM pg_database
+          WHERE datistemplate = false
+            AND datname LIKE '%\\_session' ESCAPE '\\'
+            AND datname NOT LIKE 's\\_%\\_session' ESCAPE '\\'
+            AND datname NOT IN ('postgres', 'template0', 'template1', $1);
+        `, [adminDb]);
     for (const r of orphans.rows) {
-      console.log(`[DB Lifecycle] Purging orphaned session database: "${r.datname}"...`);
+      console.log(`[DB Lifecycle:${sid}] Purging orphaned session database: "${r.datname}"...`);
       await forceDropDatabase(r.datname);
     }
   } catch (_) {}
@@ -325,6 +339,7 @@ export async function getDatabases(req, res) {
   try {
     await ensurePostgresRunning();
     const currentDb = getCurrentDatabase();
+    const mySessionDb = getCurrentSessionDatabase();
 
     const dbListRes = await adminQuery(`
       SELECT
@@ -335,8 +350,9 @@ export async function getDatabases(req, res) {
       FROM pg_database d
       WHERE d.datistemplate = false
         AND d.datname NOT IN ('postgres', 'template0', 'template1')
+        AND (d.datname NOT LIKE 's\\_%\\_session' ESCAPE '\\' OR d.datname = $2)
       ORDER BY d.datname;
-    `, [currentDb || ""]);
+    `, [currentDb || "", mySessionDb || currentDb || ""]);
 
     let activeTblCount = 0;
     if (currentDb && currentDb !== "postgres") {
@@ -509,7 +525,7 @@ export async function uploadAndRestoreDatabase(req, res) {
       .replace(/^[0-9]+/, "db_$&")
       .slice(0, 36);
 
-    const targetDbName = `${rawTargetName}_session`;
+    const targetDbName = formatSessionDbName(rawTargetName);
     const ext = path.extname(file.originalname).toLowerCase();
 
     console.log(`[DB Import] Restoring ${file.originalname} into "${targetDbName}"...`);
@@ -781,18 +797,18 @@ export async function seedSampleDataset(req, res) {
     let sqlFiles = [];
 
     if (id.includes("northwind")) {
-      targetDb = "northwind_session";
+      targetDb = formatSessionDbName("northwind");
       const nwPath = path.join(rootDir, "db/samples/northwind_sample.sql");
       const nwFallback = path.join(rootDir, "db/samples/northwind_ml.sql");
       sqlFiles = [fs.existsSync(nwPath) ? nwPath : nwFallback];
     } else if (id.includes("pagila")) {
-      targetDb = "pagila_session";
+      targetDb = formatSessionDbName("pagila");
       const pSchema = path.join(rootDir, "db/samples/pagila_schema.sql");
       const pData   = path.join(rootDir, "db/samples/pagila_data.sql");
       sqlFiles = [pSchema, pData];
     } else {
       // Default: E-Commerce
-      targetDb = "ecommerce_session";
+      targetDb = formatSessionDbName("ecommerce");
       const olistSetup = path.join(rootDir, "db/setup.sql");
       const olistSql   = path.join(rootDir, "db/olist_brazilian_ecommerce/olist_ecommerce.sql");
       sqlFiles = [fs.existsSync(olistSetup) ? olistSetup : olistSql];

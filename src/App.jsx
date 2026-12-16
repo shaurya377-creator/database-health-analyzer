@@ -10,6 +10,7 @@ import ImportDatabaseModal from "./components/ImportDatabaseModal";
 import AiAssistant from "./components/AiAssistant";
 import {
   API,
+  apiFetch,
   useOverview,
   useDesignAudit,
   useSlowQueries,
@@ -30,7 +31,7 @@ export default function App() {
 
   // Probe backend for existing session on page refresh
   useEffect(() => {
-    fetch(`${API}/databases`)
+    apiFetch(`${API}/databases`)
       .then(res => res.ok ? res.json() : null)
       .then(data => {
         // If there was an active session database, we can adopt it, otherwise keep null

@@ -33,3 +33,6 @@ db/**/*.csv
 .vscode/*
 !.vscode/extensions.json
 .idea/
+
+.vercel
+.env*

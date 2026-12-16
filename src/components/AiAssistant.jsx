@@ -13,7 +13,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 
-import { API } from "../hooks/useApi";
+import { API, apiFetch } from "../hooks/useApi";
 
 const TAB_LABELS = {
   overview:   "Overview",
@@ -128,7 +128,7 @@ export default function AiAssistant({
   const checkAiStatus = useCallback(async () => {
     setCheckingStatus(true);
     try {
-      const res = await fetch(`${API}/chat/status`);
+      const res = await apiFetch(`${API}/chat/status`);
       const json = await res.json();
       if (res.ok) setStatus(json);
     } catch (_) {
@@ -176,7 +176,7 @@ export default function AiAssistant({
     setSending(true);
 
     try {
-      const res = await fetch(`${API}/chat`, {
+      const res = await apiFetch(`${API}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

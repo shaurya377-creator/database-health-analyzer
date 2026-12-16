@@ -1,15 +1,22 @@
-import { query, quoteTable, formatTableLabel, getCurrentDatabase, onDatabaseSwitch, runWithSeqScanIsolation } from "../db.js";
+import { query, quoteTable, formatTableLabel, getCurrentDatabase, getCurrentSessionId, onDatabaseSwitch, runWithSeqScanIsolation } from "../db.js";
 
-// Cache natural-PK verification per (database, schema, table) so Re-Scan does not
+// Cache natural-PK verification per (sessionId, database, schema, table) so Re-Scan does not
 // repeatedly scan unkeyed tables in pg_stat_user_tables / pg_stat_statements.
 const _pkPlanCache = new Map();
 
-export function invalidatePkPlanCache() {
-  _pkPlanCache.clear();
+export function invalidatePkPlanCache(sessionId = null) {
+  if (!sessionId) {
+    _pkPlanCache.clear();
+    return;
+  }
+  const prefix = `${sessionId}:`;
+  for (const k of [..._pkPlanCache.keys()]) {
+    if (k.startsWith(prefix)) _pkPlanCache.delete(k);
+  }
 }
 
-onDatabaseSwitch(() => {
-  _pkPlanCache.clear();
+onDatabaseSwitch((_newDb, sessionId) => {
+  invalidatePkPlanCache(sessionId || null);
 });
 
 /**
@@ -20,7 +27,7 @@ onDatabaseSwitch(() => {
  *    -> ALTER TABLE ... ADD COLUMN "id" BIGSERIAL PRIMARY KEY;
  */
 export async function resolveMissingPrimaryKeyPlan(schemaName, tableName, prefetchedCols = null) {
-  const dbKey = `${getCurrentDatabase() || "postgres"}:${schemaName}.${tableName}`;
+  const dbKey = `${getCurrentSessionId()}:${getCurrentDatabase() || "postgres"}:${schemaName}.${tableName}`;
   if (_pkPlanCache.has(dbKey)) {
     return _pkPlanCache.get(dbKey);
   }

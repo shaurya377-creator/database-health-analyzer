@@ -3,6 +3,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import net from "net";
+import crypto from "crypto";
+import { AsyncLocalStorage } from "async_hooks";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { fileURLToPath } from "url";
@@ -53,11 +55,120 @@ const USE_SSL =
   urlSsl === "require";
 const SSL_OPT = USE_SSL ? { rejectUnauthorized: false } : undefined;
 
-// Ephemeral active session tracking
-let currentDbName = process.env.PGDATABASE || null;
-let currentSessionDb = null;
-let pool = currentDbName ? createPool(currentDbName) : createPool(PG_ADMIN_DB);
+// Per-browser isolated session state via AsyncLocalStorage
+const _sessionStorage = new AsyncLocalStorage();
+const _sessions = new Map();
+const MAX_ACTIVE_SESSIONS = 10;
+const SESSION_IDLE_TTL_MS = 30 * 60 * 1000; // 30 minutes idle cleanup
 const switchListeners = new Set();
+
+export function normalizeSessionId(rawId) {
+  const cleaned = String(rawId || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "")
+    .slice(0, 48);
+  return cleaned || "default";
+}
+
+export function getCurrentSessionId() {
+  return _sessionStorage.getStore() || "default";
+}
+
+export function getSessionDbPrefix(sessionId = getCurrentSessionId()) {
+  const sid = normalizeSessionId(sessionId);
+  if (sid === "default") return null;
+  const shortHash = crypto.createHash("sha256").update(sid).digest("hex").slice(0, 8);
+  return `s_${shortHash}_`;
+}
+
+export function formatSessionDbName(rawTargetName, sessionId = getCurrentSessionId()) {
+  const prefix = getSessionDbPrefix(sessionId);
+  const clean = String(rawTargetName || "imported_db")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "_")
+    .replace(/^[0-9]+/, "db_$&") || "imported_db";
+  if (!prefix) {
+    return `${clean.slice(0, 50)}_session`;
+  }
+  const maxBody = Math.max(8, 63 - prefix.length - "_session".length);
+  return `${prefix}${clean.slice(0, maxBody)}_session`;
+}
+
+function getSessionState(sessionId = getCurrentSessionId()) {
+  const sid = normalizeSessionId(sessionId);
+  let st = _sessions.get(sid);
+  if (!st) {
+    st = {
+      id: sid,
+      currentDbName: sid === "default" ? (process.env.PGDATABASE || null) : null,
+      currentSessionDb: null,
+      pool: null,
+      lastActiveAt: Date.now(),
+    };
+    _sessions.set(sid, st);
+    if (_sessions.size > MAX_ACTIVE_SESSIONS) {
+      evictOldestIdleSession(sid);
+    }
+  } else {
+    st.lastActiveAt = Date.now();
+  }
+  return st;
+}
+
+function getSessionPool(sessionId = getCurrentSessionId()) {
+  const st = getSessionState(sessionId);
+  if (!st.pool) {
+    st.pool = createPool(st.currentDbName || PG_ADMIN_DB, st.id === "default" ? 10 : 5);
+  }
+  return st.pool;
+}
+
+export function runWithSession(sessionId, fn) {
+  const sid = normalizeSessionId(sessionId);
+  getSessionState(sid);
+  return _sessionStorage.run(sid, fn);
+}
+
+async function evictSession(st) {
+  if (!st || st.id === "default") return;
+  _sessions.delete(st.id);
+  const dbToDrop = st.currentSessionDb || (st.currentDbName?.endsWith("_session") ? st.currentDbName : null);
+  const oldPool = st.pool;
+  st.pool = null;
+  st.currentDbName = null;
+  st.currentSessionDb = null;
+  if (oldPool) {
+    await oldPool.end().catch(() => {});
+  }
+  if (dbToDrop) {
+    await forceDropDatabase(dbToDrop).catch(() => {});
+  }
+}
+
+function evictOldestIdleSession(exceptSid = null) {
+  let oldest = null;
+  for (const st of _sessions.values()) {
+    if (st.id === "default" || st.id === exceptSid) continue;
+    if (!oldest || st.lastActiveAt < oldest.lastActiveAt) {
+      oldest = st;
+    }
+  }
+  if (oldest) {
+    evictSession(oldest).catch(() => {});
+  }
+}
+
+const _reaperTimer = setInterval(() => {
+  const now = Date.now();
+  for (const st of [..._sessions.values()]) {
+    if (st.id !== "default" && now - st.lastActiveAt > SESSION_IDLE_TTL_MS) {
+      evictSession(st).catch(() => {});
+    }
+  }
+}, 5 * 60 * 1000);
+if (typeof _reaperTimer.unref === "function") _reaperTimer.unref();
 
 // Tracks seq_scan increments caused exclusively by ephemeral transaction-rollback
 // CREATE INDEX rehearsals so PostgreSQL non-transactional stats never skew health or NWB.
@@ -94,7 +205,7 @@ export function clearRehearsalSeqScanOffsets(dbName = null) {
  * Waits for all in-flight isolated diagnostic/rehearsal table operations on dbName
  * to finish and record their seq_scan offsets before health telemetry snapshots stats.
  */
-export async function waitForActiveSeqScanIsolations(dbName = currentDbName) {
+export async function waitForActiveSeqScanIsolations(dbName = getCurrentDatabase()) {
   if (!dbName) return;
   while (true) {
     const activeSet = _activeIsolationPromises.get(dbName);
@@ -107,8 +218,8 @@ export async function waitForActiveSeqScanIsolations(dbName = currentDbName) {
  * Coordinates with active seq_scan isolations so pg_stat_user_tables queries and
  * offset subtractions run at a consistent barrier without overlapping rehearsals.
  */
-export async function runWithStatReaderLock(dbName = currentDbName, fn) {
-  const targetDb = dbName || currentDbName || "";
+export async function runWithStatReaderLock(dbName = getCurrentDatabase(), fn) {
+  const targetDb = dbName || getCurrentDatabase() || "";
   let readers = _activeStatReaders.get(targetDb);
   if (!readers) {
     readers = new Set();
@@ -133,7 +244,7 @@ export async function runWithStatReaderLock(dbName = currentDbName, fn) {
  * access per table and isolating any PostgreSQL pg_stat_user_tables.seq_scan increments.
  */
 export async function runWithSeqScanIsolation(schemaName, tableName, fn) {
-  const dbName = currentDbName || "";
+  const dbName = getCurrentDatabase() || "";
   const key = `${dbName}:${schemaName || "public"}.${tableName || ""}`;
 
   // Wait if a health/NWB stat reader is currently taking an atomic snapshot
@@ -159,7 +270,7 @@ export async function runWithSeqScanIsolation(schemaName, tableName, fn) {
   let runPromise;
   runPromise = (async () => {
     await prevLock.catch(() => {});
-    const client = await pool.connect();
+    const client = await getSessionPool().connect();
     let preSeq = 0;
     try {
       await client.query("SELECT pg_stat_force_next_flush()").catch(() => {});
@@ -212,7 +323,7 @@ adminPool.on("error", (err) => {
   console.error("[AdminPool] Unexpected error on idle admin client:", formatErrorMessage(err));
 });
 
-function createPool(database) {
+function createPool(database, maxConns = 10) {
   const p = new Pool({
     host:     PG_HOST,
     port:     PG_PORT,
@@ -220,7 +331,7 @@ function createPool(database) {
     user:     PG_USER,
     password: PG_PASSWORD,
     ssl:                     SSL_OPT,
-    max:                     10,
+    max:                     maxConns,
     idleTimeoutMillis:       30000,
     connectionTimeoutMillis: 10000,
     statement_timeout:       8000,
@@ -323,15 +434,15 @@ export function getAdminDatabase() {
 }
 
 export function getCurrentDatabase() {
-  return currentDbName;
+  return getSessionState().currentDbName;
 }
 
 export function getCurrentSessionDatabase() {
-  return currentSessionDb;
+  return getSessionState().currentSessionDb;
 }
 
 export function setCurrentSessionDatabase(dbName) {
-  currentSessionDb = dbName;
+  getSessionState().currentSessionDb = dbName;
 }
 
 export function onDatabaseSwitch(listener) {
@@ -387,12 +498,15 @@ export async function switchDatabase(newDbName) {
     throw new Error("Invalid database name provided");
   }
   const cleanName = newDbName.trim();
-  if (cleanName === currentDbName && pool) {
-    return { success: true, database: currentDbName, changed: false };
+  const sid = getCurrentSessionId();
+  const st = getSessionState(sid);
+
+  if (cleanName === st.currentDbName && st.pool) {
+    return { success: true, database: st.currentDbName, changed: false };
   }
 
   // Create candidate pool and test connection
-  const candidatePool = createPool(cleanName);
+  const candidatePool = createPool(cleanName, sid === "default" ? 10 : 5);
   try {
     const testRes = await candidatePool.query("SELECT current_database() AS db");
     if (testRes.rows[0]?.db !== cleanName) {
@@ -403,32 +517,32 @@ export async function switchDatabase(newDbName) {
     throw new Error(`Failed to switch to database "${cleanName}": ${err.message}`);
   }
 
-  // Gracefully drain existing pool
-  const oldPool = pool;
-  pool = candidatePool;
-  currentDbName = cleanName;
+  // Gracefully drain existing session pool
+  const oldPool = st.pool;
+  st.pool = candidatePool;
+  st.currentDbName = cleanName;
   clearRehearsalSeqScanOffsets(cleanName);
 
   if (oldPool) {
     oldPool.end().catch(err => console.warn("[DB] Error draining old pool:", err.message));
   }
-  console.log(`[DB] Active database pool switched to: ${currentDbName}`);
+  console.log(`[DB:${sid}] Active database pool switched to: ${st.currentDbName}`);
 
-  // Notify listeners (e.g. cache invalidation)
+  // Notify listeners (e.g. cache invalidation scoped to this session)
   for (const listener of switchListeners) {
     try {
-      listener(currentDbName);
+      listener(st.currentDbName, sid);
     } catch (e) {
       console.error("[DB] Switch listener error:", e);
     }
   }
 
-  return { success: true, database: currentDbName, changed: true };
+  return { success: true, database: st.currentDbName, changed: true };
 }
 
 export async function getExtensions() {
   try {
-    const res = await pool.query(
+    const res = await getSessionPool().query(
       `SELECT extname FROM pg_extension WHERE extname IN ('pg_stat_statements','hypopg')`
     );
     return res.rows.map(r => r.extname);
@@ -438,7 +552,7 @@ export async function getExtensions() {
 }
 
 export async function query(text, params) {
-  const client = await pool.connect();
+  const client = await getSessionPool().connect();
   try {
     return await client.query(text, params);
   } finally {
@@ -447,7 +561,7 @@ export async function query(text, params) {
 }
 
 export async function withClient(fn) {
-  const client = await pool.connect();
+  const client = await getSessionPool().connect();
   try {
     return await fn(client);
   } finally {
@@ -515,6 +629,15 @@ export function getPgConnectionConfig() {
     adminDatabase: PG_ADMIN_DB,
   };
 }
+
+// Session-aware proxy so existing callers using pool.connect() / pool.query() automatically use the active browser session pool
+const pool = new Proxy({}, {
+  get(_target, prop) {
+    const p = getSessionPool();
+    const val = p[prop];
+    return typeof val === "function" ? val.bind(p) : val;
+  },
+});
 
 export { pool, adminPool };
 export default pool;

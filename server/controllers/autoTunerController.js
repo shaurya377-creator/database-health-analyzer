@@ -7,6 +7,7 @@ import {
   query,
   onDatabaseSwitch,
   getCurrentDatabase,
+  getCurrentSessionId,
   ensurePostgresRunning,
   parseTableRef,
   quoteTable,
@@ -15,65 +16,79 @@ import {
   getPgConnectionConfig,
 } from "../db.js";
 
-// Cache per database & in-flight request coalescing
-let _cache = null;
-let _cachedDb = null;
-let _cacheTs = 0;
-let _inFlightTuning = null;
-let _inFlightDb = null;
+// Per-session cache, in-flight coalescing & commit history (isolated by browser sessionId)
+const _tunerSessions = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000; // Cache per session until DB switch, commit/rollback, or explicit ?force=true
 
-// Ephemeral session commit history (keyed to active database, cleared on switch)
-let _committedHistory = [];
-let _committedDb = null;
+function getTunerState(sid = getCurrentSessionId()) {
+  let st = _tunerSessions.get(sid);
+  if (!st) {
+    st = {
+      cache: null,
+      cachedDb: null,
+      cacheTs: 0,
+      inFlightTuning: null,
+      inFlightDb: null,
+      committedHistory: [],
+      committedDb: null,
+    };
+    _tunerSessions.set(sid, st);
+  }
+  return st;
+}
 
-export function invalidateAutoTunerCache() {
-  _cache = null;
-  _cachedDb = null;
-  _cacheTs = 0;
-  _inFlightTuning = null;
-  _inFlightDb = null;
-  invalidatePkPlanCache();
+export function invalidateAutoTunerCache(sid = getCurrentSessionId()) {
+  const st = getTunerState(sid);
+  st.cache = null;
+  st.cachedDb = null;
+  st.cacheTs = 0;
+  st.inFlightTuning = null;
+  st.inFlightDb = null;
+  invalidatePkPlanCache(sid);
 }
 
 async function runCoalescedTuning(currentDb) {
-  if (_inFlightTuning && _inFlightDb === currentDb) {
-    return _inFlightTuning;
+  const sid = getCurrentSessionId();
+  const st = getTunerState(sid);
+  if (st.inFlightTuning && st.inFlightDb === currentDb) {
+    return st.inFlightTuning;
   }
-  _inFlightDb = currentDb;
+  st.inFlightDb = currentDb;
   const p = runAutonomousTuning().then((result) => {
     // Only populate cache if active database did not change mid-flight
     if (getCurrentDatabase() === result.database) {
-      _cache = result;
-      _cachedDb = result.database;
-      _cacheTs = Date.now();
+      st.cache = result;
+      st.cachedDb = result.database;
+      st.cacheTs = Date.now();
     }
     return result;
   }).finally(() => {
-    if (_inFlightTuning === p) {
-      _inFlightTuning = null;
-      _inFlightDb = null;
+    if (st.inFlightTuning === p) {
+      st.inFlightTuning = null;
+      st.inFlightDb = null;
     }
   });
-  _inFlightTuning = p;
+  st.inFlightTuning = p;
   return p;
 }
 
 export async function getAutoTunerSnapshot() {
   const currentDb = getCurrentDatabase();
-  if (_cache && _cachedDb === currentDb && (Date.now() - _cacheTs) < CACHE_TTL_MS) {
-    return _cache;
+  const st = getTunerState();
+  if (st.cache && st.cachedDb === currentDb && (Date.now() - st.cacheTs) < CACHE_TTL_MS) {
+    return st.cache;
   }
   return runCoalescedTuning(currentDb);
 }
 
-// Invalidate cache and session commit history immediately on database switch
-onDatabaseSwitch((newDb) => {
-  console.log(`[autoTunerController] Invalidating cache due to database switch -> ${newDb}`);
-  invalidateAutoTunerCache();
-  if (newDb !== _committedDb) {
-    _committedHistory = [];
-    _committedDb = newDb;
+// Invalidate cache and session commit history immediately on database switch (scoped to switching session)
+onDatabaseSwitch((newDb, sid = getCurrentSessionId()) => {
+  console.log(`[autoTunerController:${sid}] Invalidating cache due to database switch -> ${newDb}`);
+  invalidateAutoTunerCache(sid);
+  const st = getTunerState(sid);
+  if (newDb !== st.committedDb) {
+    st.committedHistory = [];
+    st.committedDb = newDb;
   }
 });
 
@@ -132,14 +147,15 @@ function buildValidatedIndexPlan(rec) {
 export async function getAutoTuningRecommendations(req, res) {
   const force = req.query.force === "true";
   const currentDb = getCurrentDatabase();
+  const st = getTunerState();
 
-  if (!force && _cache && _cachedDb === currentDb && (Date.now() - _cacheTs) < CACHE_TTL_MS) {
+  if (!force && st.cache && st.cachedDb === currentDb && (Date.now() - st.cacheTs) < CACHE_TTL_MS) {
     const audit = await collectDesignAudit().catch(() => ({ structuralFixes: [] }));
     return res.json({
-      ...(_cache),
+      ...(st.cache),
       structuralFixes: audit.structuralFixes || [],
       cached: true,
-      committedHistory: _committedHistory,
+      committedHistory: st.committedHistory,
     });
   }
 
@@ -148,15 +164,15 @@ export async function getAutoTuningRecommendations(req, res) {
       runCoalescedTuning(currentDb),
       collectDesignAudit().catch(() => ({ structuralFixes: [] })),
     ]);
-    if (_committedDb !== result.database) {
-      _committedHistory = [];
-      _committedDb = result.database;
+    if (st.committedDb !== result.database) {
+      st.committedHistory = [];
+      st.committedDb = result.database;
     }
     res.json({
       ...result,
       structuralFixes: audit.structuralFixes || [],
       cached: false,
-      committedHistory: _committedHistory,
+      committedHistory: st.committedHistory,
     });
   } catch (err) {
     console.error("[autoTunerController]", err);
@@ -166,13 +182,14 @@ export async function getAutoTuningRecommendations(req, res) {
 
 export async function getCommittedHistory(req, res) {
   const currentDb = getCurrentDatabase();
-  if (_committedDb && _committedDb !== currentDb) {
-    _committedHistory = [];
-    _committedDb = currentDb;
+  const st = getTunerState();
+  if (st.committedDb && st.committedDb !== currentDb) {
+    st.committedHistory = [];
+    st.committedDb = currentDb;
   }
   res.json({
     database: currentDb,
-    committed: _committedHistory,
+    committed: st.committedHistory,
   });
 }
 
@@ -217,12 +234,14 @@ export async function commitApprovedIndexes(req, res) {
     }
 
     // Ensure authoritative recommendations & live design audit fixes exist for the active database
-    let sourceData = (_cache && _cachedDb === currentDb) ? _cache : null;
+    const sid = getCurrentSessionId();
+    const st = getTunerState(sid);
+    let sourceData = (st.cache && st.cachedDb === currentDb) ? st.cache : null;
     if (!sourceData && (requestedIds.length > 0 || requestedDdls.length > 0)) {
       sourceData = await runAutonomousTuning();
-      _cache = sourceData;
-      _cachedDb = sourceData.database;
-      _cacheTs = Date.now();
+      st.cache = sourceData;
+      st.cachedDb = sourceData.database;
+      st.cacheTs = Date.now();
     }
 
     const approvedList = (sourceData?.recommendations || []).filter((r) => r.verdict === "APPROVED");
@@ -416,19 +435,19 @@ export async function commitApprovedIndexes(req, res) {
 
     const totalSucceeded = results.filter((r) => r.status === "committed").length;
     if (newlyCommitted.length > 0 || totalSucceeded > 0) {
-      if (_committedDb !== currentDb) {
-        _committedHistory = [];
-        _committedDb = currentDb;
+      if (st.committedDb !== currentDb) {
+        st.committedHistory = [];
+        st.committedDb = currentDb;
       }
-      const existingKeys = new Set(_committedHistory.map((h) => `${h.id}:${h.schema}.${h.indexName}`));
+      const existingKeys = new Set(st.committedHistory.map((h) => `${h.id}:${h.schema}.${h.indexName}`));
       for (const entry of newlyCommitted) {
         const key = `${entry.id}:${entry.schema}.${entry.indexName}`;
         if (!existingKeys.has(key)) {
           existingKeys.add(key);
-          _committedHistory.unshift(entry);
+          st.committedHistory.unshift(entry);
         }
       }
-      invalidateAutoTunerCache();
+      invalidateAutoTunerCache(sid);
     }
 
     const failedCount = results.filter((r) => r.status === "failed").length;
@@ -440,7 +459,7 @@ export async function commitApprovedIndexes(req, res) {
         committedCount: 0,
         failedCount,
         results,
-        committedHistory: _committedHistory,
+        committedHistory: st.committedHistory,
         error: results.find((r) => r.status === "failed")?.error || "Selected commits failed.",
       });
     }
@@ -451,7 +470,7 @@ export async function commitApprovedIndexes(req, res) {
       committedCount: totalSucceeded,
       failedCount,
       results,
-      committedHistory: _committedHistory,
+      committedHistory: st.committedHistory,
       message: `Committed ${totalSucceeded} change${totalSucceeded === 1 ? "" : "s"} to "${currentDb}"${
         failedCount > 0 ? ` (${failedCount} failed)` : ""
       }.`,
@@ -478,7 +497,9 @@ export async function rollbackCommittedIndex(req, res) {
       return res.status(400).json({ error: "Missing 'id' or 'indexName' for rollback." });
     }
 
-    const entry = _committedHistory.find(
+    const sid = getCurrentSessionId();
+    const st = getTunerState(sid);
+    const entry = st.committedHistory.find(
       (h) =>
         (id && h.id === id) ||
         (indexName && h.indexName === indexName && (!schema || h.schema === schema))
@@ -509,17 +530,17 @@ export async function rollbackCommittedIndex(req, res) {
     }
 
     await query(`ANALYZE ${entry.qTable};`).catch(() => {});
-    _committedHistory = _committedHistory.filter(
+    st.committedHistory = st.committedHistory.filter(
       (h) => !(h.id === entry.id && h.indexName === entry.indexName && h.schema === entry.schema)
     );
-    invalidateAutoTunerCache();
+    invalidateAutoTunerCache(sid);
 
     res.json({
       success: true,
       database: currentDb,
       droppedIndex: entry.indexName,
       dropSql: rbSql,
-      committedHistory: _committedHistory,
+      committedHistory: st.committedHistory,
       message: `Rolled back "${entry.indexName}" on "${entry.targetTable}".`,
     });
   } catch (err) {

@@ -14,7 +14,7 @@ import {
 } from "./controllers/autoTunerController.js";
 import { getChatStatus, handleChatMessage } from "./controllers/chatController.js";
 import { initMLModels, isMLReady } from "./services/mlService.js";
-import { ensurePostgresRunning, formatErrorMessage, getCurrentDatabase } from "./db.js";
+import { ensurePostgresRunning, formatErrorMessage, getCurrentDatabase, runWithSession } from "./db.js";
 import os from "os";
 import fs from "fs";
 import path from "path";
@@ -52,8 +52,16 @@ app.use(cors({
         const normalized = origin.replace(/\/+$/, "");
         return callback(null, allowedOrigins.includes(normalized));
       },
+  allowedHeaders: ["Content-Type", "X-Session-Id"],
+  exposedHeaders: ["Content-Disposition", "X-Export-Database"],
 }));
 app.use(express.json({ limit: "2mb" }));
+
+// ── Per-browser isolated session middleware ───────────────────────────────────
+app.use((req, _res, next) => {
+  const sid = req.get("x-session-id") || req.query.sessionId || "default";
+  runWithSession(sid, () => next());
+});
 
 // ── Logging middleware ────────────────────────────────────────────────────────
 app.use((req, res, next) => {

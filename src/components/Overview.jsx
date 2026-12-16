@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import HealthScoreGauge, { getScoreConfig, getMetricColor } from "./overview/HealthScoreGauge";
 import WorkloadChart from "./overview/WorkloadChart";
-import { API } from "../hooks/useApi";
+import { API, apiFetch } from "../hooks/useApi";
 
 function summarizeFaultCounts(patterns = [], criticalCount = 0, warningCount = 0) {
   if (patterns.length > 0) {
@@ -341,7 +341,7 @@ export default function Overview({
     setTunerLoading(true);
     setTunerData(null);
 
-    fetch(`${API}/autotuner/candidates`)
+    apiFetch(`${API}/autotuner/candidates`)
       .then(res => res.ok ? res.json() : { recommendations: [] })
       .then(data => {
         if (!isMounted) return;

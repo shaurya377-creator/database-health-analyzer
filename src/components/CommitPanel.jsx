@@ -17,7 +17,7 @@ import {
   Code2,
 } from "lucide-react";
 
-import { API } from "../hooks/useApi";
+import { API, apiFetch, getBrowserSessionId } from "../hooks/useApi";
 
 function CopyDdlButton({ text }) {
   const [copied, setCopied] = useState(false);
@@ -76,7 +76,7 @@ export default function CommitPanel({
     setErrorMsg("");
     try {
       const url = force ? `${API}/autotuner?force=true` : `${API}/autotuner`;
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
@@ -172,7 +172,7 @@ export default function CommitPanel({
         expectedDb: activeDatabase || "",
       });
 
-      const checkRes = await fetch(`${API}/autotuner/export-db?${params.toString()}&check=1`);
+      const checkRes = await apiFetch(`${API}/autotuner/export-db?${params.toString()}&check=1`);
       const checkData = await checkRes.json();
       if (!checkRes.ok) {
         throw new Error(checkData.error || `Export check failed with HTTP ${checkRes.status}`);
@@ -181,6 +181,7 @@ export default function CommitPanel({
       const streamParams = new URLSearchParams({
         format: fmt,
         expectedDb: activeDatabase || "",
+        sessionId: getBrowserSessionId(),
         ts: String(Date.now()),
       });
       triggerStreamingExportDownload(
@@ -200,7 +201,7 @@ export default function CommitPanel({
     setStatusBanner(null);
 
     try {
-      const res = await fetch(`${API}/autotuner/commit`, {
+      const res = await apiFetch(`${API}/autotuner/commit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -253,7 +254,7 @@ export default function CommitPanel({
     setStatusBanner(null);
 
     try {
-      const res = await fetch(`${API}/autotuner/rollback`, {
+      const res = await apiFetch(`${API}/autotuner/rollback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: item.id, indexName: item.indexName, schema: item.schema }),
