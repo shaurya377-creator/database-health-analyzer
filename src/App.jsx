@@ -69,6 +69,8 @@ export default function App() {
   // When database mount/preset completes (activeDatabase state change triggers hooks cleanly)
   const handleMountSuccess = async (mountedDb) => {
     setActiveDatabase(mountedDb);
+    setSingleCandidate(null);
+    setActiveTab("overview");
     setIsImportModalOpen(false);
   };
 

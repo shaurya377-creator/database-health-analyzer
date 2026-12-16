@@ -369,13 +369,13 @@ export default function Overview({
   const totalRows     = rawTotalRows.toLocaleString();
   const databaseSize  = overview?.databaseSize ?? "—";
   const cacheHitPct   = overview?.cacheHitPct ?? 95.0;
+  const patterns      = auditData?.patterns || [];
   const criticalCount = overview?.criticalCount ?? 0;
   const warningCount  = overview?.warningCount ?? 0;
-  const totalAlerts   = overview?.alerts ?? (criticalCount + warningCount);
+  const totalAlerts   = patterns.length > 0 ? patterns.length : (overview?.alerts ?? (criticalCount + warningCount));
   const workload      = overview?.workload || { reads: 70, writes: 30 };
   const tableActivity = overview?.tableActivity || [];
   const currentDb     = overview?.database || "database";
-  const patterns      = auditData?.patterns || [];
   const slowQueries   = slowData?.queries || [];
 
   // Derive actual active schemas dynamically (handles multi-schema DBs like media/analytics/catalog)

@@ -46,25 +46,26 @@ export async function collectHealthTelemetry() {
         `).catch(() => ({ rows: [] })),
         query(`
           SELECT
-            schemaname AS schema_name,
-            relname AS table_name,
-            COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) + COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) AS total_reads,
-            COALESCE(n_tup_ins, 0) + COALESCE(n_tup_upd, 0) + COALESCE(n_tup_del, 0) AS total_writes,
-            COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) AS read_tuples,
-            COALESCE(n_tup_ins, 0) + COALESCE(n_tup_upd, 0) + COALESCE(n_tup_del, 0) AS write_mutations,
-            COALESCE(n_live_tup, 0) AS live_rows,
-            COALESCE(n_dead_tup, 0) AS dead_tuples,
-            COALESCE(seq_scan, 0)   AS seq_scans,
-            COALESCE(idx_scan, 0)   AS idx_scans,
+            s.schemaname AS schema_name,
+            s.relname AS table_name,
+            COALESCE(s.seq_tup_read, 0) + COALESCE(s.idx_tup_fetch, 0) + COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0) AS total_reads,
+            COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) AS total_writes,
+            COALESCE(s.seq_tup_read, 0) + COALESCE(s.idx_tup_fetch, 0) AS read_tuples,
+            COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) AS write_mutations,
+            GREATEST(COALESCE(s.n_live_tup, 0), GREATEST(COALESCE(c.reltuples::bigint, 0), 0)) AS live_rows,
+            COALESCE(s.n_dead_tup, 0) AS dead_tuples,
+            COALESCE(s.seq_scan, 0)   AS seq_scans,
+            COALESCE(s.idx_scan, 0)   AS idx_scans,
             CASE
-              WHEN (COALESCE(n_live_tup, 0) + COALESCE(n_dead_tup, 0)) > 0
-              THEN ROUND(100.0 * COALESCE(n_dead_tup, 0) / (COALESCE(n_live_tup, 0) + COALESCE(n_dead_tup, 0)), 1)
+              WHEN (COALESCE(s.n_live_tup, 0) + COALESCE(s.n_dead_tup, 0)) > 0
+              THEN ROUND(100.0 * COALESCE(s.n_dead_tup, 0) / (COALESCE(s.n_live_tup, 0) + COALESCE(s.n_dead_tup, 0)), 1)
               ELSE 0
             END AS dead_ratio
-          FROM pg_stat_user_tables
-          WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
-            AND schemaname !~ '^pg_'
-          ORDER BY (COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0) + COALESCE(n_tup_ins, 0) + COALESCE(n_tup_upd, 0) + COALESCE(n_tup_del, 0) + COALESCE(n_live_tup, 0)) DESC;
+          FROM pg_stat_user_tables s
+          LEFT JOIN pg_class c ON c.oid = s.relid
+          WHERE s.schemaname NOT IN ('pg_catalog', 'information_schema')
+            AND s.schemaname !~ '^pg_'
+          ORDER BY (COALESCE(s.seq_tup_read, 0) + COALESCE(s.idx_tup_fetch, 0) + COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) + GREATEST(COALESCE(s.n_live_tup, 0), GREATEST(COALESCE(c.reltuples::bigint, 0), 0))) DESC;
         `).catch(() => ({ rows: [] })),
       ]);
 
