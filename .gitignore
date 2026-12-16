@@ -1,0 +1,35 @@
+# Environment secrets & local state
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+server/.last_mount_dir.json
+
+# Dependencies & build output
+node_modules/
+server/node_modules/
+dist/
+dist-ssr/
+
+# Python & OS artifacts
+ml/__pycache__/
+*.pyc
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Generated reports & bulky binary datasets
+tests/test_report.md
+*.dump
+*.tar
+*.sql.gz
+db/**/*.csv
+
+# Editor config
+.vscode/*
+!.vscode/extensions.json
+.idea/

@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+@theme {
+  --font-mono-code: "JetBrains Mono", "Fira Code", "Menlo", monospace;
+  --color-zinc-925: #111114;
+  --color-zinc-875: #18181b;
+  --color-border-subtle: #232329;
+}
+
+@layer base {
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    letter-spacing: -0.011em;
+  }
+
+  ::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  ::-webkit-scrollbar-track {
+    background-color: #09090b;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: #27272a;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #3f3f46;
+  }
+
+  /* Industrial high-density tabular numbers */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  code, pre, .font-mono {
+    font-family: "JetBrains Mono", "Fira Code", Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Industrial Enterprise Surface Classes */
+.console-panel {
+  background-color: #111114;
+  border: 1px solid #232329;
+  border-radius: 6px;
+}
+
+.console-panel-interactive {
+  background-color: #111114;
+  border: 1px solid #232329;
+  border-radius: 6px;
+  transition: border-color 0.15s ease;
+}
+.console-panel-interactive:hover {
+  border-color: #3f3f46;
+}
+
+.console-btn-primary {
+  background-color: #2563eb;
+  color: #ffffff;
+  border: 1px solid #3b82f6;
+  border-radius: 6px;
+  font-weight: 600;
+  transition: all 0.15s ease;
+}
+.console-btn-primary:hover {
+  background-color: #1d4ed8;
+  border-color: #2563eb;
+}
+
+.console-btn-secondary {
+  background-color: #18181b;
+  color: #fafafa;
+  border: 1px solid #27272a;
+  border-radius: 6px;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+.console-btn-secondary:hover {
+  background-color: #27272a;
+  border-color: #3f3f46;
+}
+
+.console-badge {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}

@@ -1,0 +1,9 @@
+node_modules
+server/node_modules
+dist
+server/.env
+server/.last_mount_dir.json
+.git
+ml/__pycache__
+tests/test_report.md
+*.log
